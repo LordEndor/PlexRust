@@ -530,13 +530,12 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
     };
   }, [discordOn]);
 
-  // Keep Plex's Continue Watching in step while playing.
+  // Keep Plex's Continue Watching in step while playing. Paused, keep telling
+  // Plex too, like its own players do, so it doesn't drop the session (and a
+  // transcode) during a long pause.
   useEffect(() => {
-    if (paused) {
-      report("paused");
-      return;
-    }
-    const t = window.setInterval(() => report("playing"), REPORT_EVERY_MS);
+    if (paused) report("paused");
+    const t = window.setInterval(() => report(paused ? "paused" : "playing"), REPORT_EVERY_MS);
     return () => window.clearInterval(t);
   }, [paused, report]);
 
@@ -588,15 +587,20 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
       if (!info || q.label === quality.label) return;
       const at = live.current.time;
       const wasTranscoding = transcoding.current;
-      const url = q.kbps
-        ? await playback.transcodeUrl(info.ratingKey, q.kbps, q.resolution!, session.current)
-        : info.url;
-      transcoding.current = !!q.kbps;
-      setQuality(q);
-      setBuffering(true);
-      await setProperty<string>("start", String(at));
-      await command("loadfile", [url]);
-      if (wasTranscoding && !q.kbps) playback.stopTranscode(session.current).catch(() => {});
+      try {
+        const url = q.kbps
+          ? await playback.transcodeUrl(info.ratingKey, q.kbps, q.resolution!, session.current)
+          : info.url;
+        transcoding.current = !!q.kbps;
+        setQuality(q);
+        setBuffering(true);
+        await setProperty<string>("start", String(at));
+        await command("loadfile", [url]);
+        if (wasTranscoding && !q.kbps) playback.stopTranscode(session.current).catch(() => {});
+      } catch (e) {
+        setNotice(`Couldn't switch quality: ${errorMessage(e)}`);
+        window.setTimeout(() => setNotice(null), 6000);
+      }
     },
     [info, quality.label],
   );
@@ -662,6 +666,8 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
         mediaRef.current(media[e.key]);
         return;
       }
+      // Ctrl, Alt and Win combinations are shortcuts of their own, not the player's.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       // Keys inside an open menu navigate or close the menu, not the player.
       if (document.querySelector('[role="menu"], [role="dialog"]')) return;
       if (e.shiftKey && (e.key === "N" || e.key === "P")) {

@@ -50,9 +50,11 @@ import { cn } from "@/lib/utils";
 import {
   directPlayUrl,
   getPlaybackInfo,
+  pingTranscode,
   selectStreams,
   streamRefusal,
   streamUrl,
+  stopTranscodeUrl,
   timelineUrl,
   transcodeSessionInfo,
   type RawStream,
@@ -429,7 +431,8 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
       if (p.mode === "directPlay") {
         session.current = null;
         v.src = directPlayUrl(src);
-        v.addEventListener("loadedmetadata", () => (v.currentTime = at), { once: true });
+        // Only for this start: a listener left over from one that failed early would seek the next stream.
+        v.addEventListener("loadedmetadata", () => token === startId.current && (v.currentTime = at), { once: true });
         v.play().catch(() => setPaused(true));
       } else {
         const id = crypto.randomUUID();
@@ -437,7 +440,9 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
         const url = streamUrl(ratingKey, p, { session: id, offset: at, caps: c });
 
         if (Hls.isSupported()) {
-          const h = new Hls({ startPosition: at, maxBufferLength: 60 });
+          // backBufferLength: what's already been watched is dropped after 90 s, so a
+          // long direct stream doesn't keep gigabytes of video in memory.
+          const h = new Hls({ startPosition: at, maxBufferLength: 60, backBufferLength: 90 });
           hls.current = h;
           let recovered = false;
           h.on(Hls.Events.ERROR, (_e, data) => {
@@ -452,9 +457,11 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
               data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR ||
               data.details === Hls.ErrorDetails.LEVEL_LOAD_ERROR ||
               data.details === Hls.ErrorDetails.LEVEL_LOAD_TIMEOUT;
-            // A 404 on the playlist is Plex having lost the session (it happens now and
-            // then after a few episodes): a new session usually works, so retry once quietly.
-            if (playlist && data.response?.code === 404 && !retried404.current.has(planKey(p))) {
+            // A 404 on the playlist or a segment is Plex having lost the session (it happens
+            // now and then after a few episodes, or after a long pause): a new session
+            // usually works, so retry once quietly instead of stepping down a quality.
+            const lost = playlist || data.details === Hls.ErrorDetails.FRAG_LOAD_ERROR;
+            if (lost && data.response?.code === 404 && !retried404.current.has(planKey(p))) {
               retried404.current.add(planKey(p));
               setStreamStatus("Plex lost the stream, starting it again");
               const resumeFrom = live.current.time || at;
@@ -484,7 +491,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
           h.attachMedia(v);
         } else if (v.canPlayType("application/vnd.apple.mpegurl")) {
           v.src = url;
-          v.addEventListener("loadedmetadata", () => (v.currentTime = at), { once: true });
+          v.addEventListener("loadedmetadata", () => token === startId.current && (v.currentTime = at), { once: true });
           v.play().catch(() => setPaused(true));
         } else {
           fatal("This browser can't play HLS video.");
@@ -582,6 +589,8 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
     const onHide = () => {
       const { time, duration } = live.current;
       if (duration) fetch(timelineUrl(ratingKey, "stopped", time * 1000, duration * 1000), { keepalive: true }).catch(() => {});
+      // And free Plex's transcoder now rather than when it notices nobody is asking.
+      if (session.current) fetch(stopTranscodeUrl(session.current), { keepalive: true }).catch(() => {});
     };
     window.addEventListener("pagehide", onHide);
 
@@ -638,13 +647,15 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
     };
   }, [plan, error, stepDown, flash, noteAttempt]);
 
-  // Keep Plex's Continue Watching in step while playing.
+  // Keep Plex's Continue Watching in step while playing. Paused, keep telling
+  // Plex too, like its own players do, so it doesn't drop the session or the
+  // transcode during a long pause.
   useEffect(() => {
-    if (paused) {
-      report("paused");
-      return;
-    }
-    const t = window.setInterval(() => report("playing"), REPORT_EVERY_MS);
+    if (paused) report("paused");
+    const t = window.setInterval(() => {
+      report(paused ? "paused" : "playing");
+      if (paused && session.current) pingTranscode(session.current).catch(() => {});
+    }, REPORT_EVERY_MS);
     return () => window.clearInterval(t);
   }, [paused, report]);
 
@@ -772,7 +783,11 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement && e.target.type !== "range") return;
+      // Browser shortcuts (Ctrl+F, Ctrl+L, ...) are the browser's, not the player's.
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       poke();
+      // Keys inside an open menu navigate or close the menu, not the player.
+      if (document.querySelector('[role="menu"], [role="dialog"]')) return;
       if (e.shiftKey && (e.key === "N" || e.key === "P")) {
         const to = e.key === "N" ? live.current.info?.next : live.current.info?.previous;
         if (to) onPlayNext(to.ratingKey);
