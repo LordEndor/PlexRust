@@ -82,6 +82,19 @@ export function SettingsView() {
             </Section>
 
             <Section title="Playback">
+              <Row
+                label="Play next episode automatically"
+                hint="When an episode plays to the very end, the next one starts. Up Next during the credits follows the Skip credits setting."
+              >
+                <Picker
+                  value={prefs.autoPlayNext ? "on" : "off"}
+                  options={[
+                    { value: "on", label: "On" },
+                    { value: "off", label: "Off" },
+                  ]}
+                  onChange={(v) => savePrefs({ autoPlayNext: v === "on" })}
+                />
+              </Row>
               <Row label="Default quality" hint="Original plays the file as is, including 4K HDR. Lower qualities ask Plex to transcode.">
                 <Picker
                   value={prefs.quality}

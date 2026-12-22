@@ -210,7 +210,8 @@ function ItemsGrid({
         if (asked !== requested.current) return;
         setTotal(res.total);
         setItems((prev) => {
-          const next = prev.length >= res.total ? prev.slice() : Object.assign(new Array(res.total), prev);
+          // The total can shrink (an Unwatched filter after marking something watched): drop the tail.
+          const next = prev.length >= res.total ? prev.slice(0, res.total) : Object.assign(new Array(res.total), prev);
           res.items.forEach((m, i) => (next[page * PAGE + i] = m));
           return next;
         });
@@ -242,8 +243,14 @@ function ItemsGrid({
   useEffect(loadCounts, [loadCounts]);
 
   useEffect(() => {
-    library.filterValues(section.key, "genre").then(setGenres, () => setGenres([]));
-    library.filterValues(section.key, "decade").then(setDecades, () => setDecades([]));
+    // A slow answer for the library left behind must not land on this one.
+    let live = true;
+    const keep = (set: (v: FilterValue[]) => void) => (v: FilterValue[]) => live && set(v);
+    library.filterValues(section.key, "genre").then(keep(setGenres), () => keep(setGenres)([]));
+    library.filterValues(section.key, "decade").then(keep(setDecades), () => keep(setDecades)([]));
+    return () => {
+      live = false;
+    };
   }, [section.key]);
 
   const set = (patch: Filters) => setFilters((f) => ({ ...f, ...patch }));

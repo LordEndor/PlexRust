@@ -9,6 +9,7 @@ export function sourceFor(info: WebPlaybackInfo, audioId: number | undefined, su
   const sub = subtitleId ? info.subtitleStreams.find((s) => s.id === subtitleId) : undefined;
   const trc = v?.colorTrc?.toLowerCase();
   return {
+    mediaIndex: info.mediaIndex,
     partKey: file.partKey,
     partId: info.partId,
     container: file.container,

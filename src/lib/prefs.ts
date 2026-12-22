@@ -49,6 +49,8 @@ export interface Prefs {
   missingSeasons: boolean;
   /** A show with only one season lists its episodes on the show's page. */
   skipSingleSeason: boolean;
+  /** Start the next episode when one plays to its very end, whatever the credits setting. */
+  autoPlayNext: boolean;
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -75,6 +77,7 @@ export const DEFAULT_PREFS: Prefs = {
   missingEpisodes: true,
   missingSeasons: true,
   skipSingleSeason: true,
+  autoPlayNext: true,
 };
 
 // One copy for the whole app, so the settings page and the player agree.
