@@ -320,7 +320,8 @@ async fn download(
     let mut out = tokio::fs::File::create(&partial).await.map_err(err)?;
     let mut done: u64 = 0;
     let mut last_report = std::time::Instant::now();
-    while let Some(chunk) = resp.chunk().await.map_err(err)? {
+    // without_url: the address carries the account token, and the error is saved in the list.
+    while let Some(chunk) = resp.chunk().await.map_err(|e| err(e.without_url()))? {
         if cancel.load(Ordering::Relaxed) {
             drop(out);
             let _ = tokio::fs::remove_file(&partial).await;

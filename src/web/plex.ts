@@ -454,6 +454,22 @@ export async function selectStreams(partId: number, streams: { audioStreamID?: n
   });
 }
 
+/** Stops a transcode session; also used from `pagehide` with keepalive. */
+export function stopTranscodeUrl(session: string) {
+  const server = currentServer();
+  return buildUrl(server.uri, "/video/:/transcode/universal/stop", { session }, server.token);
+}
+
+/**
+ * Tells Plex a paused transcode is still wanted. hls.js stops asking for
+ * segments once its buffer is full, and without this Plex can drop the
+ * session during a long pause, so playing again gets a 404.
+ */
+export async function pingTranscode(session: string) {
+  const server = currentServer();
+  await request(buildUrl(server.uri, "/video/:/transcode/universal/ping", { session }, server.token), { json: false });
+}
+
 /** Timeline URL, also used from `pagehide` with keepalive. */
 export function timelineUrl(ratingKey: string, state: string, timeMs: number, durationMs: number, session?: string) {
   const server = currentServer();
@@ -871,10 +887,7 @@ const commands: Record<string, Command> = {
   },
 
   async stop_transcode({ session }) {
-    const server = currentServer();
-    await request(buildUrl(server.uri, "/video/:/transcode/universal/stop", { session: session as string }, server.token), {
-      json: false,
-    });
+    await request(stopTranscodeUrl(session as string), { json: false });
   },
 
   async report_progress({ ratingKey, playbackState, timeMs, durationMs }) {
