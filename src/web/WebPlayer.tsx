@@ -226,6 +226,8 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
   /** Where Try again picks up; read by the load effect. */
   const resumeAt = useRef<number | null>(null);
   const [reloads, setReloads] = useState(0);
+  /** The version picked in the menu; undefined lets the player choose. Picking one reloads from where the viewer was. */
+  const [version, setVersion] = useState<number | undefined>();
   /** Plans whose playlist Plex answered with 404 and that got their one quiet retry. */
   const retried404 = useRef(new Set<string>());
   /** How far ahead of the playhead the browser has the video, in seconds of the episode. */
@@ -437,7 +439,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
       } else {
         const id = crypto.randomUUID();
         session.current = id;
-        const url = streamUrl(ratingKey, p, { session: id, offset: at, caps: c });
+        const url = streamUrl(ratingKey, p, { session: id, mediaIndex: src.mediaIndex ?? 0, offset: at, caps: c });
 
         if (Hls.isSupported()) {
           // backBufferLength: what's already been watched is dropped after 90 s, so a
@@ -547,7 +549,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
 
     (async () => {
       try {
-        const [pi, prefs, detected] = await Promise.all([getPlaybackInfo(ratingKey, playlist), loadPrefs(), detectCaps()]);
+        const [pi, prefs, detected] = await Promise.all([getPlaybackInfo(ratingKey, playlist, version), loadPrefs(), detectCaps()]);
         if (disposed) return;
         setInfo(pi);
         const picked = initialTracks(pi, prefs);
@@ -604,7 +606,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
       document.documentElement.classList.remove("playing");
     };
     // `reloads`: Try again runs all of this again, as leaving and pressing play would.
-  }, [ratingKey, resume, report, startStream, stopStream, replan, resource, playlist, flash, reloads]);
+  }, [ratingKey, resume, report, startStream, stopStream, replan, resource, playlist, flash, reloads, version]);
 
   // A failed stream still saves where the viewer was, so Continue Watching and Try again pick up there.
   useEffect(() => {
@@ -875,7 +877,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
           setMuted(e.currentTarget.muted);
         }}
         onEnded={() => {
-          if (live.current.info?.next && prefs?.skipCredits !== "off") finishRef.current();
+          if (live.current.info?.next && (prefs?.autoPlayNext ?? true)) finishRef.current();
           else close.current();
         }}
       />
@@ -1093,6 +1095,26 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
                     {q.name}
                   </DropdownMenuCheckItem>
                 ))}
+                {info && info.versions.length > 1 && (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuLabel>Version</DropdownMenuLabel>
+                    {info.versions.map((ver) => (
+                      <DropdownMenuCheckItem
+                        key={ver.index}
+                        checked={ver.index === info.mediaIndex}
+                        onSelect={() => {
+                          if (ver.index === info.mediaIndex) return;
+                          resumeAt.current = live.current.time;
+                          setAttempts([]);
+                          setVersion(ver.index);
+                        }}
+                      >
+                        {ver.label}
+                      </DropdownMenuCheckItem>
+                    ))}
+                  </>
+                )}
               </DropdownMenuContent>
             </DropdownMenu>
             <IconButton title="Stats" onClick={() => setStats((on) => !on)}>

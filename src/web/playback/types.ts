@@ -32,6 +32,8 @@ export interface BrowserCaps {
 
 /** The file being played, reduced to what the decision needs. Built from Plex metadata. */
 export interface SourceMedia {
+  /** Which version of the item this file is (Plex's mediaIndex); 0 when left out. */
+  mediaIndex?: number;
   /** e.g. `/library/parts/123/1700000000/file.mkv` */
   partKey: string;
   partId: number;

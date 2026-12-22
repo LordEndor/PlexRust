@@ -15,6 +15,8 @@ pub struct TranscodeOptions {
     pub offset_secs: f64,
     /// Identifies this playback so it can be stopped later.
     pub session: String,
+    /// Which version of the item, for items with several (say 4K and 1080p).
+    pub media_index: usize,
 }
 
 impl PlexClient {
@@ -33,7 +35,7 @@ impl PlexClient {
         let location = if server.local { "lan" } else { "wan" };
         url.query_pairs_mut()
             .append_pair("path", &format!("/library/metadata/{rating_key}"))
-            .append_pair("mediaIndex", "0")
+            .append_pair("mediaIndex", &opts.media_index.to_string())
             .append_pair("partIndex", "0")
             .append_pair("protocol", "hls")
             .append_pair("fastSeek", "1")
@@ -46,6 +48,9 @@ impl PlexClient {
             .append_pair("videoQuality", "100")
             .append_pair("maxVideoBitrate", &opts.max_bitrate_kbps.to_string())
             .append_pair("videoResolution", &opts.resolution)
+            // Never burn subtitles into the picture: some servers refuse those
+            // re-encodes outright. The player draws subtitle files itself.
+            .append_pair("subtitles", "none")
             .append_pair("session", &opts.session)
             .append_pair("X-Plex-Session-Identifier", &opts.session)
             .append_pair("X-Plex-Client-Identifier", &self.info.client_id)
@@ -191,6 +196,7 @@ mod tests {
                 resolution: "1920x1080".into(),
                 offset_secs: 61.4,
                 session: "sess".into(),
+                media_index: 1,
             },
         );
         let parsed = Url::parse(&url).unwrap();
@@ -200,6 +206,8 @@ mod tests {
         assert_eq!(q["offset"], "61");
         assert_eq!(q["maxVideoBitrate"], "8000");
         assert_eq!(q["location"], "lan");
+        assert_eq!(q["subtitles"], "none");
+        assert_eq!(q["mediaIndex"], "1");
         assert_eq!(q["X-Plex-Token"], "tok");
     }
 }

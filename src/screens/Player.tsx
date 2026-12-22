@@ -222,6 +222,10 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
   const [subScale, setSubScale] = useState(1);
   const [searchingSubs, setSearchingSubs] = useState(false);
   const [mini, setMiniState] = useState(windowModes.mini);
+  // The version picked in the menu; undefined lets the app choose. Picking
+  // one reloads the player from where the viewer was (resumeAt).
+  const [version, setVersion] = useState<number | undefined>();
+  const resumeAt = useRef<number | null>(null);
   const [pinned, setPinnedState] = useState(windowModes.pinned);
   const lastMedia = useRef({ action: "", at: 0 });
   // External subtitles already handed to mpv for the file loaded now.
@@ -287,9 +291,15 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
     const unlisten: (() => void)[] = [];
     document.documentElement.classList.add("playing");
 
+    // Every load (a version picked from the menu too) starts clean: its own
+    // Plex session, so stopping the old one can't stop this one.
+    session.current = crypto.randomUUID();
+    transcoding.current = false;
+    setQuality(QUALITIES[0]);
+
     (async () => {
       try {
-        const pi = await playback.info(ratingKey, playlist);
+        const pi = await playback.info(ratingKey, playlist, version);
         if (disposed) return;
         setInfo(pi);
         choice.current = pi.rememberedTracks ?? null;
@@ -394,14 +404,15 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
                 break;
               case "eof-reached":
                 if (data) {
-                  if (pi.next && prefs.skipCredits !== "off") finishRef.current();
+                  if (pi.next && prefs.autoPlayNext) finishRef.current();
                   else close.current();
                 }
                 break;
             }
           }),
         );
-        const start = resume ? pi.viewOffsetMs / 1000 : 0;
+        const start = resumeAt.current ?? (resume ? pi.viewOffsetMs / 1000 : 0);
+        resumeAt.current = null;
         let loadTimer: number | undefined;
         const load = async (url: string, at: number) => {
           window.clearTimeout(loadTimer);
@@ -419,7 +430,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
             return;
           }
           try {
-            const url = await playback.transcodeUrl(pi.ratingKey, FALLBACK.kbps!, FALLBACK.resolution!, session.current);
+            const url = await playback.transcodeUrl(pi.ratingKey, FALLBACK.kbps!, FALLBACK.resolution!, session.current, pi.mediaIndex);
             if (disposed) return;
             transcoding.current = true;
             setQuality(FALLBACK);
@@ -453,11 +464,11 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
               setBuffering(false);
             }
             if (ev.event === "file-loaded") {
-              if (!transcoding.current) {
-                for (const s of pi.externalSubtitles) {
-                  addedSubs.current.add(s.url);
-                  command("sub-add", [s.url, "auto", s.title, s.language ?? ""]).catch(() => {});
-                }
+              // Transcodes leave subtitles out (Plex burning them in is what some
+              // servers refuse), so subtitle files are drawn by mpv either way.
+              for (const s of pi.externalSubtitles) {
+                addedSubs.current.add(s.url);
+                command("sub-add", [s.url, "auto", s.title, s.language ?? ""]).catch(() => {});
               }
             }
           }),
@@ -468,7 +479,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
         if (preferred) {
           transcoding.current = true;
           setQuality(preferred);
-          await load(await playback.transcodeUrl(pi.ratingKey, preferred.kbps!, preferred.resolution!, session.current), start);
+          await load(await playback.transcodeUrl(pi.ratingKey, preferred.kbps!, preferred.resolution!, session.current, pi.mediaIndex), start);
         } else {
           await load(pi.url, start);
         }
@@ -486,7 +497,30 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
       if (transcoding.current) playback.stopTranscode(session.current).catch(() => {});
       document.documentElement.classList.remove("playing");
     };
-  }, [ratingKey, resume, report, playlist]);
+  }, [ratingKey, resume, report, playlist, version]);
+
+  // Closing the window skips the cleanup above, so save the position and free
+  // Plex's transcoder here. Bounded, so a server that's gone can't hold the
+  // window open. (A close listener needs window destroy permission to close.)
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    let gone = false;
+    getCurrentWindow()
+      .onCloseRequested(async () => {
+        const { time, duration } = live.current;
+        const work = Promise.all([
+          duration ? playback.report(ratingKey, "stopped", time * 1000, duration * 1000) : null,
+          transcoding.current ? playback.stopTranscode(session.current) : null,
+        ]).catch(() => {});
+        await Promise.race([work, new Promise((r) => window.setTimeout(r, 2000))]);
+      })
+      .then((u) => (gone ? u() : (unlisten = u)))
+      .catch(() => {});
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
+  }, [ratingKey]);
 
   // Stay fullscreen from one episode to the next; leave it only when playback ends.
   useEffect(() => {
@@ -589,7 +623,7 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
       const wasTranscoding = transcoding.current;
       try {
         const url = q.kbps
-          ? await playback.transcodeUrl(info.ratingKey, q.kbps, q.resolution!, session.current)
+          ? await playback.transcodeUrl(info.ratingKey, q.kbps, q.resolution!, session.current, info.mediaIndex)
           : info.url;
         transcoding.current = !!q.kbps;
         setQuality(q);
@@ -994,6 +1028,25 @@ export function Player({ ratingKey, resume, onClose, onPlayNext, playlist }: Pro
                       {q.label}
                     </DropdownMenuCheckItem>
                   ))}
+                  {info && info.versions.length > 1 && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuLabel>Version</DropdownMenuLabel>
+                      {info.versions.map((v) => (
+                        <DropdownMenuCheckItem
+                          key={v.index}
+                          checked={v.index === info.mediaIndex}
+                          onSelect={() => {
+                            if (v.index === info.mediaIndex) return;
+                            resumeAt.current = live.current.time;
+                            setVersion(v.index);
+                          }}
+                        >
+                          {v.label}
+                        </DropdownMenuCheckItem>
+                      ))}
+                    </>
+                  )}
                 </DropdownMenuContent>
               </DropdownMenu>
               <IconButton

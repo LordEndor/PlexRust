@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use plex::{Chapter, Marker, Metadata, Part, PreviewIndex, ServerConnection, SubtitleResult, TranscodeOptions};
+use plex::{Chapter, Marker, Media, Metadata, Part, PreviewIndex, ServerConnection, SubtitleResult, TranscodeOptions};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
@@ -111,6 +111,38 @@ impl From<Metadata> for NextUp {
     }
 }
 
+/// One version of an item (say a 4K and a 1080p copy), for the version menu.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaVersion {
+    index: usize,
+    label: String,
+}
+
+fn version_label(m: &Media) -> String {
+    let res = match m.video_resolution.as_deref() {
+        Some("4k") => "4K".to_owned(),
+        Some(r) if r.chars().all(|c| c.is_ascii_digit()) => format!("{r}p"),
+        Some(r) => r.to_uppercase(),
+        None => m.height.map(|h| format!("{h}p")).unwrap_or_else(|| "Unknown".into()),
+    };
+    let codec = m.video_codec.as_deref().map(str::to_uppercase).unwrap_or_default();
+    let rate = m.bitrate.map(|b| format!("{:.1} Mbps", b as f64 / 1000.0)).unwrap_or_default();
+    [res, codec, rate].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// The version to play when none was picked: the biggest picture, then the
+/// highest bitrate. mpv plays anything, so the best copy wins. Plex lists
+/// versions in no useful order, so the first one is often the smaller copy.
+fn best_version(media: &[Media]) -> usize {
+    media
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.part.first().is_some_and(|p| p.key.is_some()))
+        .max_by_key(|(i, m)| (m.height.unwrap_or_default(), m.bitrate.unwrap_or_default(), std::cmp::Reverse(*i)))
+        .map_or(0, |(i, _)| i)
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackInfo {
@@ -143,6 +175,10 @@ pub struct PlaybackInfo {
     /// Remembered tracks are stored under this key: the show for episodes.
     track_key: String,
     remembered_tracks: Option<TrackChoice>,
+    /// Every version of the item; the menu shows only when there are several.
+    versions: Vec<MediaVersion>,
+    /// The version playing, an index into `versions` (Plex's mediaIndex).
+    media_index: usize,
 }
 
 /// mpv ships inside the installer under `mpv/`; in development fall back to
@@ -183,6 +219,7 @@ pub async fn playback_info(
     state: State<'_, AppState>,
     rating_key: String,
     playlist: Option<String>,
+    media_index: Option<usize>,
 ) -> CmdResult<PlaybackInfo> {
     let server = current_server(&state).await?;
     // A downloaded copy plays from disk, and still plays when the server
@@ -198,9 +235,20 @@ pub async fn playback_info(
         }
         (Err(e), None) => return Err(err(e)),
     };
+    // A downloaded copy is one file: the version that was downloaded.
+    let media_index = match (&local, media_index) {
+        (Some(_), _) => 0,
+        (None, Some(i)) if i < item.media.len() => i,
+        (None, _) => best_version(&item.media),
+    };
+    let versions = if local.is_some() {
+        Vec::new()
+    } else {
+        item.media.iter().enumerate().map(|(index, m)| MediaVersion { index, label: version_label(m) }).collect()
+    };
     let part = item
         .media
-        .first()
+        .get(media_index)
         .and_then(|m| m.part.first())
         .ok_or("This item has no playable file")?;
     let key = part.key.as_deref().ok_or("This item has no playable file")?;
@@ -253,6 +301,8 @@ pub async fn playback_info(
         chapters: item.chapters.clone(),
         remembered_tracks: state.settings.lock().await.tracks.get(&track_key).cloned(),
         track_key,
+        versions,
+        media_index,
     })
 }
 
@@ -264,9 +314,10 @@ pub async fn transcode_url(
     resolution: String,
     offset_secs: f64,
     session: String,
+    media_index: Option<usize>,
 ) -> CmdResult<String> {
     let server = current_server(&state).await?;
-    let opts = TranscodeOptions { max_bitrate_kbps, resolution, offset_secs, session };
+    let opts = TranscodeOptions { max_bitrate_kbps, resolution, offset_secs, session, media_index: media_index.unwrap_or(0) };
     Ok(state.plex.transcode_url(&server, &rating_key, &opts))
 }
 
@@ -362,4 +413,38 @@ pub async fn subtitle_download(state: State<'_, AppState>, rating_key: String, k
         }
     }
     Err("Plex accepted the subtitle but it didn't appear on the item. Try again in a moment.".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn media(res: &str, height: u32, bitrate: u32) -> Media {
+        Media {
+            video_resolution: Some(res.into()),
+            height: Some(height),
+            bitrate: Some(bitrate),
+            video_codec: Some("hevc".into()),
+            part: vec![Part { key: Some("/library/parts/1/file.mkv".into()), ..Default::default() }],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn best_version_prefers_the_biggest_picture() {
+        let list = [media("1080", 1080, 8000), media("4k", 2160, 40000), media("720", 720, 3000)];
+        assert_eq!(best_version(&list), 1);
+        // Same size: the higher bitrate; a tie keeps the first.
+        let list = [media("1080", 1080, 8000), media("1080", 1080, 12000)];
+        assert_eq!(best_version(&list), 1);
+        let list = [media("1080", 1080, 8000), media("1080", 1080, 8000)];
+        assert_eq!(best_version(&list), 0);
+        assert_eq!(best_version(&[]), 0);
+    }
+
+    #[test]
+    fn version_labels_read_well() {
+        assert_eq!(version_label(&media("4k", 2160, 40000)), "4K · HEVC · 40.0 Mbps");
+        assert_eq!(version_label(&media("1080", 1080, 8500)), "1080p · HEVC · 8.5 Mbps");
+    }
 }

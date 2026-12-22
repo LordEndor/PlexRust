@@ -23,6 +23,8 @@ import type { Chapter, Episode, Marker, PlaybackInfo } from "@/lib/player";
 import { DEFAULT_PREFS, type Prefs } from "@/lib/prefs";
 import type { BrowserCaps, PlaybackPlan, SourceMedia, TranscodeSessionInfo } from "@/web/playback/types";
 import { serviceCommands } from "@/web/services";
+import { ORIGINAL_TRANSCODE_MAX } from "@/web/playback/types";
+import { pickVersion, versionList } from "@/web/playback/versions";
 
 const PLEX_TV = "https://plex.tv";
 const CLIENTS_PLEX_TV = "https://clients.plex.tv";
@@ -489,9 +491,12 @@ export function timelineUrl(ratingKey: string, state: string, timeMs: number, du
   );
 }
 
-async function playbackInfo(ratingKey: string, playlist?: string | null): Promise<WebPlaybackInfo> {
+/** `mediaIndex` picks a version; left out, the best fit for this screen is chosen. */
+async function playbackInfo(ratingKey: string, playlist?: string | null, mediaIndex?: number | null): Promise<WebPlaybackInfo> {
   const item = await metadataRaw(ratingKey);
-  const media = item.Media?.[0];
+  const all = item.Media ?? [];
+  const index = mediaIndex != null && mediaIndex < all.length ? mediaIndex : pickVersion(all, ORIGINAL_TRANSCODE_MAX.height);
+  const media = all[index];
   const part = media?.Part?.[0];
   if (!media || !part?.key) throw new Error("This item has no playable file");
   const streams = part.Stream ?? [];
@@ -525,6 +530,8 @@ async function playbackInfo(ratingKey: string, playlist?: string | null): Promis
     chapters: item.Chapter ?? [],
     trackKey: m.grandparentRatingKey ?? m.ratingKey,
     rememberedTracks: null,
+    versions: versionList(all),
+    mediaIndex: index,
     partId: part.id,
     audioStreams: streams.filter((s) => s.streamType === 2),
     subtitleStreams: streams.filter((s) => s.streamType === 3),
@@ -876,7 +883,8 @@ const commands: Record<string, Command> = {
     write(KEYS.prefs, prefs);
   },
 
-  playback_info: ({ ratingKey, playlist }) => playbackInfo(ratingKey as string, playlist as string | null),
+  playback_info: ({ ratingKey, playlist, mediaIndex }) =>
+    playbackInfo(ratingKey as string, playlist as string | null, mediaIndex as number | null),
 
   async transcode_url({ ratingKey, maxBitrateKbps, resolution, session }) {
     return transcodeUrl(ratingKey as string, {
@@ -919,6 +927,8 @@ export function webImageUrl(server: ServerConnection, path: string, width: numbe
 
 export interface StreamOptions {
   session: string;
+  /** Which version of the item (Plex's mediaIndex). */
+  mediaIndex: number;
   /** Seconds the player will start at. The URL keeps Plex's offset at 0; hls.js seeks (as before). */
   offset: number;
   caps: BrowserCaps;
@@ -970,7 +980,7 @@ export function streamUrl(ratingKey: string, plan: PlaybackPlan, opts: StreamOpt
     "/video/:/transcode/universal/start.m3u8",
     {
       path: `/library/metadata/${ratingKey}`,
-      mediaIndex: 0,
+      mediaIndex: opts.mediaIndex,
       partIndex: 0,
       protocol: "hls",
       fastSeek: 1,

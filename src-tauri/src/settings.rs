@@ -115,6 +115,8 @@ pub struct Prefs {
     pub missing_seasons: bool,
     /// A show with only one season lists its episodes on the show's page.
     pub skip_single_season: bool,
+    /// Start the next episode when one plays to its very end, whatever the credits setting.
+    pub auto_play_next: bool,
 }
 
 /// A Home row listing one library in a picked order, optionally narrowed down.
@@ -156,6 +158,7 @@ impl Default for Prefs {
             missing_episodes: true,
             missing_seasons: true,
             skip_single_season: true,
+            auto_play_next: true,
         }
     }
 }

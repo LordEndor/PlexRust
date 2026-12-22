@@ -37,9 +37,17 @@ function detectFormat(text: string): Format {
 export async function attachSubtitles(video: HTMLVideoElement, delivery: SubtitleDelivery): Promise<() => void> {
   if (delivery.kind !== "sidecar") return () => {};
 
-  const res = await fetch(subtitleUrl(delivery.streamId, delivery.format, delivery.external));
-  if (!res.ok) throw new Error(`Subtitle download failed (${res.status})`);
-  const text = await res.text();
+  // The availability check usually just downloaded it.
+  let text = checked.get(delivery.streamId);
+  checked.delete(delivery.streamId);
+  if (text === undefined) {
+    // Bounded: a hung download would leave the episode playing without subtitles and no word why.
+    const res = await fetch(subtitleUrl(delivery.streamId, delivery.format, delivery.external), {
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) throw new Error(`Subtitle download failed (${res.status})`);
+    text = await res.text();
+  }
   if (!text.trim()) throw new Error("Subtitle file is empty");
 
   const format = detectFormat(text);
@@ -54,11 +62,20 @@ export async function attachSubtitles(video: HTMLVideoElement, delivery: Subtitl
 export async function subtitleTextAvailable(streamId: number, external: boolean): Promise<boolean> {
   try {
     const res = await fetch(subtitleUrl(streamId, "vtt", external), { signal: AbortSignal.timeout(5000) });
-    return res.ok && (await res.text()).trim().length > 0;
+    if (!res.ok) return false;
+    const text = await res.text();
+    if (!text.trim()) return false;
+    // Kept for attachSubtitles, so the file isn't downloaded twice. One entry is enough.
+    checked.clear();
+    checked.set(streamId, text);
+    return true;
   } catch {
     return false;
   }
 }
+
+/** The text the last availability check downloaded, by stream id. */
+const checked = new Map<number, string>();
 
 function attachVtt(video: HTMLVideoElement, vtt: string): () => void {
   ensureCueStyle();

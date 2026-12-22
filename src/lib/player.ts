@@ -61,6 +61,15 @@ export interface PlaybackInfo {
   chapters: Chapter[];
   trackKey: string;
   rememberedTracks?: TrackChoice | null;
+  /** Every version of the item (say 4K and 1080p); a menu shows when there are several. */
+  versions: MediaVersion[];
+  /** The version playing: Plex's mediaIndex. */
+  mediaIndex: number;
+}
+
+export interface MediaVersion {
+  index: number;
+  label: string;
 }
 
 /** A subtitle Plex found online for an item. */
@@ -84,10 +93,11 @@ export type ExternalSubtitle = PlaybackInfo["externalSubtitles"][number];
 export type PlaybackState = "playing" | "paused" | "stopped";
 
 export const playback = {
-  info: (ratingKey: string, playlist?: string) =>
-    invoke<PlaybackInfo>("playback_info", { ratingKey, playlist: playlist ?? null }),
-  transcodeUrl: (ratingKey: string, maxBitrateKbps: number, resolution: string, session: string) =>
-    invoke<string>("transcode_url", { ratingKey, maxBitrateKbps, resolution, offsetSecs: 0, session }),
+  /** `mediaIndex` picks a version; left out, the best one is chosen. */
+  info: (ratingKey: string, playlist?: string, mediaIndex?: number) =>
+    invoke<PlaybackInfo>("playback_info", { ratingKey, playlist: playlist ?? null, mediaIndex: mediaIndex ?? null }),
+  transcodeUrl: (ratingKey: string, maxBitrateKbps: number, resolution: string, session: string, mediaIndex = 0) =>
+    invoke<string>("transcode_url", { ratingKey, maxBitrateKbps, resolution, offsetSecs: 0, session, mediaIndex }),
   stopTranscode: (session: string) => invoke<void>("stop_transcode", { session }),
   loadPreviews: (partId: number) => invoke<PreviewInfo | null>("load_previews", { partId }),
   searchSubtitles: (ratingKey: string, language: string, hearingImpaired: boolean) =>

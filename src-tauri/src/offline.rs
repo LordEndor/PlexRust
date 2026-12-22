@@ -277,6 +277,9 @@ pub async fn offline_download(
     Ok(queued)
 }
 
+/// How long a download may go without receiving anything before it fails.
+const STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 async fn download(
     state: &AppState,
     offline: &OfflineState,
@@ -320,8 +323,13 @@ async fn download(
     let mut out = tokio::fs::File::create(&partial).await.map_err(err)?;
     let mut done: u64 = 0;
     let mut last_report = std::time::Instant::now();
+    // A connection that goes quiet would otherwise sit at "Downloading" forever.
     // without_url: the address carries the account token, and the error is saved in the list.
-    while let Some(chunk) = resp.chunk().await.map_err(|e| err(e.without_url()))? {
+    while let Some(chunk) = tokio::time::timeout(STALL_TIMEOUT, resp.chunk())
+        .await
+        .map_err(|_| "The download stalled: no data from the server for a minute".to_owned())?
+        .map_err(|e| err(e.without_url()))?
+    {
         if cancel.load(Ordering::Relaxed) {
             drop(out);
             let _ = tokio::fs::remove_file(&partial).await;
